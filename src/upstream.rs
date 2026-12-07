@@ -4,6 +4,7 @@ use camino::Utf8PathBuf;
 use clap::Parser;
 use compact_str::CompactString;
 use humantime::Duration;
+use lazy_regex::regex;
 use serde::Deserialize;
 use serde_with::serde_as;
 use serde_with::DisplayFromStr;
@@ -27,6 +28,9 @@ pub struct Clients(HashMap<CompactString, Client>);
 impl Clients {
 	pub fn get<'a>(&'a mut self, key: &str) -> Result<&'a mut Client, Error> {
 		if (!self.0.contains_key(key)) {
+			if (!is_registry_host(key)) {
+				return Err(Error::Namespace(key.into()));
+			}
 			warn!(namespace = key, "Unknown namespace passed; configuring with default settings");
 			self.insert(key.into(), SingleUpstreamConfig::new(key.into()))?;
 		}
@@ -66,6 +70,10 @@ impl FromIterator<(CompactString, Client)> for Clients {
 pub struct InvalidationConfig {
 	pub blob: core::time::Duration,
 	pub manifests: HashMap<CompactString, core::time::Duration>
+}
+
+fn is_registry_host(namespace: &str) -> bool {
+	regex!(r"^([A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?$").is_match(namespace)
 }
 
 const fn truth() -> bool {
@@ -229,5 +237,20 @@ impl UpstreamConfig {
 		let default_client = clients.get(&self.default_upstream_namespace)?.clone();
 		clients.0.insert("".into(), default_client);
 		Ok(clients)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn accepts_only_hosts_as_unknown_namespaces() {
+		for namespace in ["docker.io", "registry.example.com:5000", "localhost", "10.0.0.1:80", "[::1]:5000"] {
+			assert!(is_registry_host(namespace), "{namespace}");
+		}
+		for namespace in ["", "..", "../etc", "a/b", "user@host", "host?x=1", "host#x", "host:port"] {
+			assert!(!is_registry_host(namespace), "{namespace}");
+		}
 	}
 }

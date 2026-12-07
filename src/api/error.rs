@@ -35,7 +35,7 @@ impl actix_web::ResponseError for Error {
 				_ => StatusCode::INTERNAL_SERVER_ERROR
 			},
 			Self::Upstream(e) => match e {
-				Upstream::Status(reqwest::StatusCode::NOT_FOUND) => StatusCode::NOT_FOUND,
+				Upstream::Status(reqwest::StatusCode::NOT_FOUND) | Upstream::Namespace(_) => StatusCode::NOT_FOUND,
 				_ => StatusCode::INTERNAL_SERVER_ERROR
 			},
 			Self::InvalidDigest => StatusCode::NOT_FOUND,
