@@ -7,7 +7,6 @@ use actix_web::rt;
 use actix_web::web;
 use actix_web::HttpResponse;
 use compact_str::CompactString;
-use dkregistry::v2::Client;
 use futures::stream::StreamExt;
 use futures::stream::TryStreamExt;
 use once_cell::sync::Lazy;
@@ -20,6 +19,7 @@ use tracing::warn;
 
 use crate::image::ImageName;
 use crate::image::ImageReference;
+use crate::registry::Client;
 use crate::storage::Manifest;
 use crate::storage::Repository;
 use crate::upstream::Clients;
@@ -43,7 +43,7 @@ impl RequestConfig {
 	}
 }
 
-async fn authenticate_with_upstream(upstream: &mut Client, scope: &str) -> Result<(), dkregistry::errors::Error> {
+async fn authenticate_with_upstream(upstream: &mut Client, scope: &str) -> Result<(), crate::registry::Error> {
 	upstream.authenticate(&[scope]).await?;
 	Ok(())
 }
@@ -110,19 +110,18 @@ pub async fn manifest(req: web::Path<ManifestRequest>, qstr: web::Query<Manifest
 		let mut upstream = config.upstream.lock().await.get(namespace)?.clone();
 		authenticate_with_upstream(&mut upstream.client, &format!("repository:{}:pull", image)).await?;
 		let reference = req.reference.to_str();
-		let (manifest, media_type, digest) = match upstream.client.get_raw_manifest_and_metadata(image, reference.as_ref(), Some(namespace)).await {
+		let manifest = match upstream.client.manifest(image, reference.as_ref(), Some(namespace)).await {
 			Ok(v) => v,
-			Err(e) if should_retry_without_namespace(&e) => upstream.client.get_raw_manifest_and_metadata(image, reference.as_ref(), None).await?,
+			Err(e) if should_retry_without_namespace(&e) => upstream.client.manifest(image, reference.as_ref(), None).await?,
 			Err(e) => return Err(e.into())
 		};
-		Manifest::new(manifest, media_type, digest)
+		Manifest::new(manifest.body, manifest.media_type, manifest.digest)
 	};
 
 	let body = serde_json::to_vec(&manifest).unwrap();
-	let len = body.len().try_into().unwrap_or(i64::MAX);
 	if let Err(error) = config
 		.repo
-		.write(&storage_path, futures::stream::iter(iter::once(Result::<_, std::io::Error>::Ok(body.into()))), len)
+		.write(&storage_path, futures::stream::iter(iter::once(Result::<_, std::io::Error>::Ok(body.into()))))
 		.await
 	{
 		error!(%error, "Failed to write manifest to storage");
@@ -194,17 +193,17 @@ pub async fn blob(req: web::Path<BlobRequest>, qstr: web::Query<ManifestQueryStr
 	let response = {
 		let mut upstream = config.upstream.lock().await.get(namespace)?.clone();
 		authenticate_with_upstream(&mut upstream.client, &format!("repository:{}:pull", image)).await?;
-		match upstream.client.get_blob_response(image, req.digest.as_ref(), Some(namespace)).await {
+		match upstream.client.blob(image, req.digest.as_ref(), Some(namespace)).await {
 			Ok(v) => v,
-			Err(e) if should_retry_without_namespace(&e) => upstream.client.get_blob_response(image, req.digest.as_ref(), None).await?,
+			Err(e) if should_retry_without_namespace(&e) => upstream.client.blob(image, req.digest.as_ref(), None).await?,
 			Err(e) => return Err(e.into())
 		}
 	};
 
-	let len = response.size().ok_or(Error::MissingContentLength)?;
+	let len = response.content_length().ok_or(Error::MissingContentLength)?;
 	let (tx, rx) = async_broadcast::broadcast(16);
 	{
-		let mut stream = DigestCheckedStream::<_, crate::storage::Error, _>::new(response.stream().err_into::<crate::storage::Error>(), wanted_digest);
+		let mut stream = DigestCheckedStream::<_, crate::storage::Error, _>::new(response.bytes_stream().err_into::<crate::storage::Error>(), wanted_digest);
 		rt::spawn(async move {
 			while let Some(chunk) = stream.next().await {
 				let chunk = match chunk {
@@ -229,16 +228,13 @@ pub async fn blob(req: web::Path<BlobRequest>, qstr: web::Query<ManifestQueryStr
 		let rx2 = rx.clone();
 		let config = config.clone();
 		rt::spawn(async move {
-			if let Err(error) = config.repo.write(storage_path.as_ref(), rx2, len.try_into().unwrap_or(i64::MAX)).await {
+			if let Err(error) = config.repo.write(storage_path.as_ref(), rx2).await {
 				error!(%error, "Failed to write blob to storage");
-				if let Err(error) = config.repo.delete(storage_path.as_ref()).await {
-					error!(%error, "Failed to delete failed blob from storage");
-				}
 			}
 		});
 	}
 
-	Ok(HttpResponse::Ok().body(SizedStream::new(len, rx.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e)))))
+	Ok(HttpResponse::Ok().body(SizedStream::new(len, rx.map_err(std::io::Error::other))))
 }
 
 #[inline]

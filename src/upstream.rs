@@ -3,8 +3,6 @@ use std::collections::HashMap;
 use camino::Utf8PathBuf;
 use clap::Parser;
 use compact_str::CompactString;
-use dkregistry::errors::Error;
-use dkregistry::v2::Client as InnerClient;
 use humantime::Duration;
 use serde::Deserialize;
 use serde_with::serde_as;
@@ -13,9 +11,12 @@ use tokio::fs::read_to_string;
 use tracing::info;
 use tracing::warn;
 
+use crate::registry::Client as InnerClient;
+use crate::registry::Error;
+use crate::registry::Options;
 use crate::util::SecretString;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Client {
 	pub client: InnerClient,
 	pub manifest_invalidation_time: core::time::Duration,
@@ -126,14 +127,14 @@ impl TryFrom<SingleUpstreamConfig> for Client {
 	type Error = Error;
 
 	fn try_from(config: SingleUpstreamConfig) -> Result<Self, Self::Error> {
-		let client = InnerClient::configure()
-			.registry(&config.host)
-			.insecure_registry(!config.tls)
-			.accept_invalid_certs(config.accept_invalid_certs)
-			.user_agent(config.user_agent)
-			.username(config.username.map(|s| s.into_inner()))
-			.password(config.password.map(|s| s.into_inner()))
-			.build()?;
+		let client = InnerClient::new(Options {
+			host: config.host,
+			tls: config.tls,
+			accept_invalid_certs: config.accept_invalid_certs,
+			user_agent: config.user_agent,
+			username: config.username.map(|s| s.into_inner()),
+			password: config.password.map(|s| s.into_inner())
+		})?;
 		Ok(Self {
 			client,
 			manifest_invalidation_time: config.manifest_invalidation_time.into(),

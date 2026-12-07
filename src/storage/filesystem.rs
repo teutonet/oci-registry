@@ -91,7 +91,7 @@ impl Repository {
 				if (buf.is_empty()) {
 					break;
 				}
-				file.write_all(buf.as_ref()).await.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+				file.write_all(buf.as_ref()).await.map_err(std::io::Error::other)?;
 			}
 			Ok(())
 		}
@@ -125,7 +125,7 @@ impl Repository {
 			let entry = match entry {
 				Ok(v) => v,
 				// If we get a NotFound error on the first iteration, it only means that we haven't cached anything under this prefix yet
-				Err(e) if e.kind() == std::io::ErrorKind::NotFound && first_iteration => continue,
+				Err(e) if e.io().is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) && first_iteration => continue,
 				Err(error) => {
 					error!(path = %prefix, %error, "Error walking directory");
 					continue;

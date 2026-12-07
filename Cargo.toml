@@ -3,7 +3,7 @@ name = "oci-registry"
 version = "0.4.5"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/mcronce/oci-registry"
+repository = "https://github.com/teutonet/oci-registry"
 description = "An implementation of the OCI Registry spec with filesystem and S3 storage back-ends"
 keywords = ["container", "docker", "registry", "mirror"]
 include = ["Cargo.toml", "src"]
@@ -21,48 +21,37 @@ name = "main"
 harness = false
 
 [dependencies]
-actix-web = "4.2.1"
+actix-web = "4.21.0"
 actix-web-prometheus = { version = "0.1.2", features = ["process"] }
 arcerror = "0.1.5"
-arcstr = { version = "1.1.5", features = ["serde"] }
-async-broadcast = "0.7.0"
-async-stream = "0.3.3"
-async-walkdir = "1.0.0"
-bytes = { version = "1.2.1", features = ["serde"] }
+arcstr = { version = "1.2.0", features = ["serde"] }
+async-broadcast = "0.7.2"
+async-stream = "0.3.6"
+async-walkdir = "2.2.0"
+bytes = { version = "1.10.0", features = ["serde"] }
 camino = "1.1.1"
-clap = { version = "4.0.12", features = ["derive", "env"] }
-compact_str = { version = "0.7.0", features = ["serde"] }
-dkregistry = { version = "0.5.1-alpha.0", git = "https://github.com/mcronce/dkregistry-rs.git", default-features = false, features = ["reqwest-rustls"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
+compact_str = { version = "0.10.0", features = ["serde"] }
 futures = "0.3.24"
 hex = "0.4.3"
 humantime = "2.1.0"
-lazy-regex = "3.0.0"
-once_cell = { version = "1.18.0", default-features = false, features = ["parking_lot"] }
+lazy-regex = "3.6.2"
+object_store = { version = "0.14.2", default-features = false, features = ["aws", "tokio"] }
+once_cell = { version = "1.21.4", default-features = false, features = ["parking_lot"] }
 pin-project = "1.1.4"
 prometheus = { version = "0.13.3", default-features = false }
 regex = "1.6.0"
-rusoto_core = { version = "0.48.0", default-features = false, features = ["hyper-rustls", "flate2"] }
-rusoto_credential = "0.48.0"
-rusoto_s3 = { version = "0.48.0", default-features = false, features = ["rustls"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream", "json", "query", "http2", "charset"] }
 serde = { version = "1.0.145", features = ["derive"] }
 serde_json = "1.0.86"
-serde_with = { version = "3.0.0", default-features = false, features = ["hex"] }
+serde_with = { version = "3.25.0", default-features = false, features = ["hex", "macros"] }
 serde_yaml = "0.9.13"
-sha2 = { version = "0.10.6", features = ["asm"] }
-socket-address = "0.1.0"
-thiserror = "1.0.37"
-tikv-jemallocator-global = { version = "0.5.0", features = ["tikv-jemallocator"] }
-time = { version = "0.3.15", features = ["parsing"] }
-tokio = { version = "1.24.1", features = ["fs", "io-util"] }
+sha2 = "0.11.0"
+socket-address = "0.3.0"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["fs", "io-util"] }
 tracing = "0.1.37"
 tracing-subscriber = { version = "0.3.16", features = ["env-filter"] }
 
 [dev-dependencies]
-criterion = "0.5.1"
-
-# TODO:  Once https://github.com/rusoto/rusoto/pull/1981 is merged, remove these.
-[patch.crates-io]
-rusoto_core = {git = "https://github.com/mcronce/rusoto.git", branch = "enable-http1"}
-rusoto_credential = {git = "https://github.com/mcronce/rusoto.git", branch = "enable-http1"}
-rusoto_s3 = {git = "https://github.com/mcronce/rusoto.git", branch = "enable-http1"}
-
+criterion = "0.8.2"
