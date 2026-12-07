@@ -1,6 +1,11 @@
 `oci-registry` is an implementation of the OCI Registry spec with filesystem and S3 storage back-ends.
 
-[[_TOC_]]
+This is the [teutonet](https://github.com/teutonet) fork of [mcronce/oci-registry](https://github.com/mcronce/oci-registry).
+
+# Container image
+`ghcr.io/teutonet/oci-registry`, built for `linux/amd64` and `linux/arm64`.  Tags are plain versions, e.g. `0.5.0`.
+
+The container runs as user `65532` and listens on port `8080`; set `$LISTEN` to change the address.
 
 # Features
 * Pull-through cache for _any_ registry, not just docker.io
@@ -9,7 +14,7 @@
 	* S3
 	* Local filesystem
 * Small footprint; in my test system, the official `registry` uses approximately 130 MiB of memory to mirror docker.io; five replicas of `oci-registry` combined use approximately 60 MiB to mirror everything in [example.yaml](example.yaml), plus one private registry.  CPU is negligible for both.
-* A [helm chart][artifacthub]
+* A [helm chart](https://github.com/teutonet/teutonet-helm-charts/tree/main/charts/oci-registry)
 
 # Limitations
 * Pushing is not currently implemented; `oci-registry` only supports being a pull-through cache (a mirror) at this time.  Push support is planned.
@@ -125,15 +130,8 @@ insecure = true
 
 The above example will configure `cri-o` to attempt to pull `docker.io` and `gcr.io` manifests and blobs from `oci-registry` listening on `localhost:8080`, while sticking with the original hosts for pushing, and using the original hosts if something goes wrong with `oci-registry`.
 
-# Community
-The Github repo is a mirror.  Project management is done in the [main repo][gitlab].  In addition, there is a [Matrix room][matrix].
-
-[artifacthub]: https://artifacthub.io/packages/helm/cronce/oci-registry
 [nginx-proxy]: https://docs.nginx.com/nginx/admin-guide/security-controls/terminating-ssl-http/
 [oci-test-suite]: https://github.com/opencontainers/distribution-spec/tree/main/conformance
 [containerd-hosts]: https://github.com/containerd/containerd/blob/main/docs/cri/config.md#registry-configuration
 [containerd-deprecated]: https://github.com/containerd/containerd/blob/main/docs/cri/registry.md#configure-registry-endpoint
 [registries-conf]: https://github.com/containers/image/blob/main/docs/containers-registries.conf.5.md#remapping-and-mirroring-registries
-[gitlab]: https://gitlab.cronce.io/foss/oci-registry
-[matrix]: https://matrix.to/#/%23oci-registry%3Acronce.io
-

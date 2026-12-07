@@ -3,6 +3,7 @@
 
 pub mod api;
 mod image;
+mod registry;
 mod storage;
 mod upstream;
 mod util;

@@ -19,6 +19,7 @@ use tracing::warn;
 
 mod api;
 mod image;
+mod registry;
 mod storage;
 mod upstream;
 mod util;
@@ -32,7 +33,7 @@ struct Config {
 	/// An IP address and port combination to listen on a network socket, or a path prefixed with
 	/// "unix:" to listen on a Unix domain socket
 	#[clap(env, long, default_value = "0.0.0.0:80")]
-	listen: socket_address::Address,
+	listen: socket_address::ListenAddress,
 	#[clap(env, long, default_value = "docker.io")]
 	default_namespace: CompactString,
 	/// If enabled, will validate a blob's SHA256 digest when reading it from cache storage; if the
@@ -146,8 +147,8 @@ async fn main() {
 			.route("/", web::get().to(liveness))
 	});
 	match config.listen {
-		socket_address::Address::Network(addr) => server.shutdown_timeout(10).bind(&addr).unwrap().run().await.unwrap(),
-		socket_address::Address::UnixSocket(path) => server.shutdown_timeout(10).bind_uds(&path).unwrap().run().await.unwrap()
+		socket_address::ListenAddress::Network(addr) => server.shutdown_timeout(10).bind(&addr).unwrap().run().await.unwrap(),
+		socket_address::ListenAddress::UnixSocket(path) => server.shutdown_timeout(10).bind_uds(&path).unwrap().run().await.unwrap()
 	};
 	shutdown_tx.send(()).unwrap();
 	background.await.unwrap();
