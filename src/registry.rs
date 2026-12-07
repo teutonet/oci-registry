@@ -28,10 +28,14 @@ pub enum Error {
 	Challenge,
 	#[error("upstream requires credentials, but none are configured")]
 	MissingCredentials,
+	#[error("refusing to send credentials to a token server without TLS")]
+	InsecureRealm,
 	#[error("upstream returned no usable token")]
 	MissingToken,
 	#[error("unsupported manifest media type {0:?}")]
-	MediaType(Option<String>)
+	MediaType(Option<String>),
+	#[error("invalid namespace {0:?}")]
+	Namespace(String)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -94,6 +98,10 @@ fn parse_challenge(value: &str) -> Result<Challenge, Error> {
 		}),
 		_ => Err(Error::Challenge)
 	}
+}
+
+fn leaks_credentials(base_url: &str, realm: &str) -> bool {
+	base_url.starts_with("https://") && !realm.to_ascii_lowercase().starts_with("https://")
 }
 
 fn is_manifest_type(media_type: &str) -> bool {
@@ -167,6 +175,9 @@ impl Client {
 		let query = service.iter().map(|service| ("service", *service)).chain(scopes.iter().map(|scope| ("scope", *scope))).collect::<Vec<_>>();
 		let mut request = self.request(realm).query(&query);
 		if let Some((username, password)) = &self.credentials {
+			if (leaks_credentials(&self.base_url, realm)) {
+				return Err(Error::InsecureRealm);
+			}
 			request = request.basic_auth(username, Some(password));
 		}
 		let response = request.send().await?;
@@ -303,6 +314,13 @@ mod tests {
 			service: Some("registry.example.com".into())
 		});
 		assert!(parse_challenge("Negotiate abc").is_err());
+	}
+
+	#[test]
+	fn keeps_credentials_of_tls_upstreams_on_tls() {
+		assert!(leaks_credentials("https://registry.example.com", "http://auth.example.com/token"));
+		assert!(!leaks_credentials("https://registry.example.com", "HTTPS://auth.example.com/token"));
+		assert!(!leaks_credentials("http://registry.local", "http://registry.local/token"));
 	}
 
 	#[test]
