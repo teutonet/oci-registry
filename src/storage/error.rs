@@ -1,5 +1,4 @@
 use arcerror::ArcError;
-use rusoto_core::RusotoError;
 
 use crate::api::stream::DigestMismatchError;
 
@@ -7,20 +6,16 @@ use crate::api::stream::DigestMismatchError;
 pub enum Error {
 	#[error("I/O error: {0}")]
 	Io(ArcError<std::io::Error>),
-	#[error("Failed to list objects in S3: {0:?}")]
-	RusotoList(ArcError<RusotoError<rusoto_s3::ListObjectsV2Error>>),
-	#[error("Failed to get object from S3: {0:?}")]
-	RusotoGet(ArcError<RusotoError<rusoto_s3::GetObjectError>>),
-	#[error("Failed to put object into S3: {0:?}")]
-	RusotoPut(ArcError<RusotoError<rusoto_s3::PutObjectError>>),
-	#[error("Failed to delete object from S3: {0:?}")]
-	RusotoDelete(ArcError<RusotoError<rusoto_s3::DeleteObjectError>>),
-	#[error("Failed to parse datetime: {0}")]
-	ParseTime(#[from] time::error::Parse),
+	#[error("S3 error: {0}")]
+	ObjectStore(ArcError<object_store::Error>),
+	#[error("Invalid object name: {0}")]
+	ObjectName(ArcError<object_store::path::Error>),
 	#[error("Object too old: {0}")]
 	ObjectTooOld(humantime::Duration),
 	#[error("Error reading from upstream: {0}")]
-	Upstream(ArcError<dkregistry::errors::Error>),
+	Upstream(ArcError<crate::registry::Error>),
+	#[error("Error reading from upstream: {0}")]
+	UpstreamBody(ArcError<reqwest::Error>),
 	#[error("{0}")]
 	DataCorrupt(#[from] DigestMismatchError)
 }
@@ -32,37 +27,30 @@ impl From<std::io::Error> for Error {
 	}
 }
 
-impl From<RusotoError<rusoto_s3::ListObjectsV2Error>> for Error {
+impl From<object_store::Error> for Error {
 	#[inline]
-	fn from(inner: RusotoError<rusoto_s3::ListObjectsV2Error>) -> Self {
-		Self::RusotoList(ArcError::from(inner))
+	fn from(inner: object_store::Error) -> Self {
+		Self::ObjectStore(ArcError::from(inner))
 	}
 }
 
-impl From<RusotoError<rusoto_s3::GetObjectError>> for Error {
+impl From<object_store::path::Error> for Error {
 	#[inline]
-	fn from(inner: RusotoError<rusoto_s3::GetObjectError>) -> Self {
-		Self::RusotoGet(ArcError::from(inner))
+	fn from(inner: object_store::path::Error) -> Self {
+		Self::ObjectName(ArcError::from(inner))
 	}
 }
 
-impl From<RusotoError<rusoto_s3::PutObjectError>> for Error {
+impl From<crate::registry::Error> for Error {
 	#[inline]
-	fn from(inner: RusotoError<rusoto_s3::PutObjectError>) -> Self {
-		Self::RusotoPut(ArcError::from(inner))
-	}
-}
-
-impl From<RusotoError<rusoto_s3::DeleteObjectError>> for Error {
-	#[inline]
-	fn from(inner: RusotoError<rusoto_s3::DeleteObjectError>) -> Self {
-		Self::RusotoDelete(ArcError::from(inner))
-	}
-}
-
-impl From<dkregistry::errors::Error> for Error {
-	#[inline]
-	fn from(inner: dkregistry::errors::Error) -> Self {
+	fn from(inner: crate::registry::Error) -> Self {
 		Self::Upstream(ArcError::from(inner))
+	}
+}
+
+impl From<reqwest::Error> for Error {
+	#[inline]
+	fn from(inner: reqwest::Error) -> Self {
+		Self::UpstreamBody(ArcError::from(inner))
 	}
 }

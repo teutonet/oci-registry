@@ -5,7 +5,6 @@ use actix_web::body::SizedStream;
 use bytes::Bytes;
 use clap::Subcommand;
 use compact_str::format_compact;
-use dkregistry::mediatypes::MediaTypes;
 use futures::stream::BoxStream;
 use futures::stream::TryStream;
 use futures::stream::TryStreamExt;
@@ -73,7 +72,7 @@ impl Repository {
 		Ok(result)
 	}
 
-	pub async fn write<S, E>(&self, object: &str, reader: S, length: i64) -> Result<(), Error>
+	pub async fn write<S, E>(&self, object: &str, reader: S) -> Result<(), Error>
 	where
 		S: TryStream<Ok = Bytes, Error = E> + Unpin + Send + 'static,
 		E: std::error::Error + From<std::io::Error> + Send + Sync + 'static,
@@ -81,7 +80,7 @@ impl Repository {
 	{
 		#[allow(clippy::let_unit_value)] // Because it's likely that we will change the return type eventually, it'll require fewer changes, and it's harmless as-is.
 		let result = match self {
-			Self::S3(r) => r.write(object, reader, length).await?,
+			Self::S3(r) => r.write(object, reader).await?,
 			Self::Filesystem(r) => r.write(object.into(), reader).await?
 		};
 		Ok(result)
@@ -97,7 +96,7 @@ impl Repository {
 
 	pub async fn delete_old_blobs(&self, older_than: SystemTime) -> Result<usize, Error> {
 		match self {
-			Self::S3(r) => r.delete_old_objects(older_than, "blobs/").await,
+			Self::S3(r) => r.delete_old_objects(older_than, "blobs").await,
 			Self::Filesystem(r) => r.delete_old_files(older_than, "blobs".as_ref()).await
 		}
 	}
@@ -115,12 +114,12 @@ impl Repository {
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Manifest {
 	pub manifest: Bytes,
-	pub media_type: MediaTypes,
+	pub media_type: String,
 	pub digest: Option<String>
 }
 
 impl Manifest {
-	pub fn new(manifest: Bytes, media_type: MediaTypes, digest: Option<String>) -> Self {
+	pub fn new(manifest: Bytes, media_type: String, digest: Option<String>) -> Self {
 		Self { manifest, media_type, digest }
 	}
 }
