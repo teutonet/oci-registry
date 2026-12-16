@@ -2,13 +2,10 @@ use actix_web::body::BoxBody;
 use actix_web::http::StatusCode;
 use actix_web::HttpResponse;
 use actix_web::HttpResponseBuilder;
-use dkregistry::errors::Error as Upstream;
-use rusoto_core::request::BufferedHttpResponse;
-use rusoto_core::RusotoError;
-use rusoto_s3::GetObjectError;
 use tracing::error;
 
 use crate::api::stream::DigestMismatchError;
+use crate::registry::Error as Upstream;
 use crate::storage::Error as Storage;
 
 #[derive(Debug, thiserror::Error)]
@@ -34,15 +31,11 @@ impl actix_web::ResponseError for Error {
 		match self {
 			Self::Storage(e) => match e {
 				Storage::Io(e) if e.kind() == std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
-				Storage::RusotoGet(e) if matches!(e.as_ref(), &RusotoError::Service(GetObjectError::NoSuchKey(_))) => StatusCode::NOT_FOUND,
-				Storage::RusotoDelete(e) if matches!(e.as_ref(), &RusotoError::Unknown(BufferedHttpResponse { status: StatusCode::NOT_FOUND, .. })) => StatusCode::NOT_FOUND,
+				Storage::ObjectStore(e) if matches!(e.as_ref(), object_store::Error::NotFound { .. }) => StatusCode::NOT_FOUND,
 				_ => StatusCode::INTERNAL_SERVER_ERROR
 			},
 			Self::Upstream(e) => match e {
-				Upstream::UnexpectedHttpStatus(StatusCode::NOT_FOUND) => StatusCode::NOT_FOUND,
-				Upstream::UnexpectedHttpStatus(_) => StatusCode::INTERNAL_SERVER_ERROR,
-				Upstream::Client { status: StatusCode::NOT_FOUND } => StatusCode::NOT_FOUND,
-				Upstream::Client { .. } => StatusCode::INTERNAL_SERVER_ERROR,
+				Upstream::Status(reqwest::StatusCode::NOT_FOUND) | Upstream::Namespace(_) => StatusCode::NOT_FOUND,
 				_ => StatusCode::INTERNAL_SERVER_ERROR
 			},
 			Self::InvalidDigest => StatusCode::NOT_FOUND,
@@ -61,5 +54,5 @@ impl actix_web::ResponseError for Error {
 }
 
 pub fn should_retry_without_namespace(err: &Upstream) -> bool {
-	matches!(err, dkregistry::errors::Error::Reqwest(_) | dkregistry::errors::Error::UnexpectedHttpStatus(_) | dkregistry::errors::Error::Client { .. })
+	matches!(err, Upstream::Http(_) | Upstream::Status(_))
 }

@@ -1,39 +1,21 @@
-use core::pin::Pin;
 use core::time::Duration;
-use std::str::FromStr;
+use std::sync::Arc;
 use std::time::SystemTime;
-use std::vec::IntoIter;
 
 use actix_web::web::Bytes;
 use clap::Parser;
 use compact_str::CompactString;
-use futures::future::BoxFuture;
-use futures::future::FutureExt;
-use futures::stream::Stream;
 use futures::stream::StreamExt;
 use futures::stream::TryStream;
 use futures::stream::TryStreamExt;
-use futures::task::Context;
-use futures::task::Poll;
-use rusoto_core::request::HttpClient;
-use rusoto_core::ByteStream;
-use rusoto_core::Region;
-use rusoto_core::RusotoError;
-use rusoto_credential::StaticProvider;
-use rusoto_s3::DeleteObjectError;
-use rusoto_s3::DeleteObjectRequest;
-use rusoto_s3::GetObjectError;
-use rusoto_s3::GetObjectOutput;
-use rusoto_s3::GetObjectRequest;
-use rusoto_s3::ListObjectsV2Error;
-use rusoto_s3::ListObjectsV2Output;
-use rusoto_s3::ListObjectsV2Request;
-use rusoto_s3::PutObjectRequest;
-use rusoto_s3::S3Client;
-use rusoto_s3::S3;
-use time::format_description::well_known::Rfc2822;
-use time::format_description::well_known::Rfc3339;
-use time::OffsetDateTime;
+use object_store::aws::AmazonS3Builder;
+use object_store::buffered::BufWriter;
+use object_store::path::Path;
+use object_store::ClientOptions;
+use object_store::ObjectStore;
+use object_store::ObjectStoreExt;
+use tokio::io::AsyncWriteExt;
+use tracing::error;
 use tracing::info;
 
 use super::ReadStream;
@@ -52,172 +34,167 @@ pub struct Config {
 	bucket: CompactString
 }
 
+fn path(object: &str) -> Result<Path, object_store::path::Error> {
+	Path::parse(object.split('/').filter(|segment| !segment.is_empty()).collect::<Vec<_>>().join("/"))
+}
+
+fn endpoint_url(host: &str) -> String {
+	let host = host.trim_end_matches('/');
+	match host.contains("://") {
+		true => host.to_owned(),
+		false => format!("https://{host}")
+	}
+}
+
 impl Config {
 	pub fn repository(&self) -> Repository {
-		let region = match self.host.clone() {
-			Some(s) => Region::Custom { name: self.region.to_string(), endpoint: s },
-			None => Region::from_str(&self.region).unwrap()
-		};
-		let creds = StaticProvider::new(self.access_key.to_string(), self.secret_key.clone(), None, None);
-		let http = HttpClient::new().unwrap();
-		Repository {
-			inner: S3Client::new_with(http, creds, region),
-			bucket: self.bucket.clone()
+		let mut builder = AmazonS3Builder::new()
+			.with_client_options(ClientOptions::new().with_timeout_disabled().with_read_timeout(Duration::from_secs(60)))
+			.with_access_key_id(self.access_key.as_str())
+			.with_secret_access_key(self.secret_key.as_str())
+			.with_region(self.region.as_str())
+			.with_bucket_name(self.bucket.as_str());
+		if let Some(host) = &self.host {
+			let endpoint = endpoint_url(host);
+			builder = builder.with_allow_http(endpoint.starts_with("http://")).with_endpoint(endpoint);
 		}
-	}
-}
-
-struct ListObjectsStream {
-	client: S3Client,
-	bucket: CompactString,
-	current_continuation_token: Option<String>,
-	current_contents: IntoIter<rusoto_s3::Object>,
-	current_future: Option<BoxFuture<'static, Result<ListObjectsV2Output, RusotoError<ListObjectsV2Error>>>>
-}
-
-impl Stream for ListObjectsStream {
-	type Item = Result<rusoto_s3::Object, RusotoError<ListObjectsV2Error>>;
-
-	#[rustfmt::skip]
-	fn poll_next(mut self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-		if let Some(obj) = self.current_contents.next() {
-			return Poll::Ready(Some(Ok(obj)));
-		}
-		if let Some(mut future) = self.current_future.take() {
-			let output = match future.poll_unpin(ctx) {
-				Poll::Ready(Ok(v)) => v,
-				Poll::Ready(Err(e)) => return Poll::Ready(Some(Err(e))),
-				Poll::Pending => {
-					self.current_future = Some(future);
-					return Poll::Pending;
-				}
-			};
-			self.current_continuation_token = output.continuation_token;
-			self.current_contents = match output.contents {
-				Some(v) => v.into_iter(),
-				None => vec![].into_iter()
-			};
-			ctx.waker().wake_by_ref();
-			return Poll::Pending;
-		}
-		let Some(token) = self.current_continuation_token.take() else {
-			return Poll::Ready(None);
-		};
-		self.current_future = {
-			let client = Box::pin(self.client.clone());
-			let bucket = self.bucket.to_string();
-			Some(Box::pin(async move {
-				client.list_objects_v2(ListObjectsV2Request{
-					bucket,
-					continuation_token: Some(token),
-					..Default::default()
-				}).await
-			}))
-		};
-		ctx.waker().wake_by_ref();
-		Poll::Pending
-	}
-
-	fn size_hint(&self) -> (usize, Option<usize>) {
-		match self.current_continuation_token.is_some() || self.current_future.is_some() {
-			true => (self.current_contents.len(), None),
-			false => (self.current_contents.len(), Some(self.current_contents.len()))
-		}
+		Repository { inner: Arc::new(builder.build().unwrap()) }
 	}
 }
 
 #[derive(Clone)]
 pub struct Repository {
-	inner: S3Client,
-	bucket: CompactString
+	inner: Arc<dyn ObjectStore>
 }
 
 impl Repository {
-	async fn list_objects(&self, prefix: &str) -> Result<ListObjectsStream, RusotoError<ListObjectsV2Error>> {
-		let req = ListObjectsV2Request {
-			bucket: self.bucket.to_string(),
-			prefix: Some(prefix.into()),
-			..Default::default()
-		};
-		let result = self.inner.list_objects_v2(req).await?;
-		Ok(ListObjectsStream {
-			client: self.inner.clone(),
-			bucket: self.bucket.clone(),
-			current_continuation_token: result.continuation_token,
-			current_contents: result.contents.unwrap_or_default().into_iter(),
-			current_future: None
-		})
-	}
-
-	async fn get_object(&self, object: &str) -> Result<GetObjectOutput, RusotoError<GetObjectError>> {
-		let req = GetObjectRequest {
-			bucket: self.bucket.to_string(),
-			key: object.into(),
-			..Default::default()
-		};
-		self.inner.get_object(req).await
-	}
-
 	pub async fn read(&self, object: &str, invalidation: Duration) -> Result<ReadStream, super::Error> {
-		let obj = self.get_object(object).await?;
-		let time = obj.last_modified.map(|s| OffsetDateTime::parse(&s, &Rfc2822)).transpose()?.unwrap_or(OffsetDateTime::UNIX_EPOCH);
-		let age = Duration::try_from(SystemTime::now() - time).unwrap_or_default();
+		let object = self.inner.get(&path(object)?).await?;
+		let age = SystemTime::now().duration_since(object.meta.last_modified.into()).unwrap_or_default();
 		if (age > invalidation) {
 			return Err(super::Error::ObjectTooOld(age.into()));
 		}
 
-		Ok(ReadStream::new(obj.content_length.unwrap().try_into().unwrap_or_default(), Box::pin(obj.body.unwrap())))
+		let length = object.meta.size;
+		Ok(ReadStream::new(length, Box::pin(object.into_stream().map_err(std::io::Error::other))))
 	}
 
-	pub async fn write<S, E>(&self, object: &str, reader: S, length: i64) -> Result<(), super::Error>
+	pub async fn write<S, E>(&self, object: &str, mut reader: S) -> Result<(), super::Error>
 	where
-		S: TryStream<Ok = Bytes, Error = E> + Unpin + Send + 'static,
-		E: std::error::Error + Send + Sync + 'static,
+		S: TryStream<Ok = Bytes, Error = E> + Unpin,
 		super::Error: From<E>
 	{
-		let req = PutObjectRequest {
-			bucket: self.bucket.to_string(),
-			key: object.into(),
-			content_length: Some(length),
-			body: Some(ByteStream::new(reader.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e)))),
-			..Default::default()
-		};
+		let mut writer = BufWriter::new(self.inner.clone(), path(object)?);
+		let result: Result<(), super::Error> = async {
+			while let Some(chunk) = reader.try_next().await? {
+				writer.put(chunk).await?;
+			}
+			Ok(())
+		}
+		.await;
 
-		if let Err(e) = self.inner.put_object(req).await {
-			self.delete(object).await?;
-			return Err(e.into());
+		if let Err(e) = result {
+			if let Err(error) = writer.abort().await {
+				error!(%error, "Failed to abort upload");
+			}
+			return Err(e);
 		}
 
-		Ok(())
+		Ok(writer.shutdown().await?)
 	}
 
-	pub async fn delete(&self, object: &str) -> Result<(), RusotoError<DeleteObjectError>> {
-		let req = DeleteObjectRequest {
-			bucket: self.bucket.to_string(),
-			key: object.to_owned(),
-			..Default::default()
-		};
-		self.inner.delete_object(req).await?;
-		Ok(())
+	pub async fn delete(&self, object: &str) -> Result<(), super::Error> {
+		Ok(self.inner.delete(&path(object)?).await?)
 	}
 
 	pub async fn delete_old_objects(&self, older_than: SystemTime, prefix: &str) -> Result<usize, super::Error> {
 		let mut count = 0;
-		let mut stream = self.list_objects(prefix).await?;
-		while let Some(obj) = stream.next().await {
-			let obj = obj?;
-			let Some(key) = obj.key else {
-				continue;
-			};
-			let modified = obj.last_modified.and_then(|s| OffsetDateTime::parse(&s, &Rfc3339).ok()).unwrap_or(OffsetDateTime::UNIX_EPOCH);
-			if (modified < older_than) {
-				match self.delete(key.as_ref()).await {
-					Ok(_) => info!(object = key, "Aged out"),
-					Err(_) => continue
+		let prefix = path(prefix)?;
+		let mut stream = self.inner.list(Some(&prefix));
+		while let Some(object) = stream.next().await {
+			let object = object?;
+			if (SystemTime::from(object.last_modified) < older_than) {
+				match self.inner.delete(&object.location).await {
+					Ok(_) => info!(object = %object.location, "Aged out"),
+					Err(error) => {
+						error!(object = %object.location, %error, "Error deleting object");
+						continue;
+					}
 				};
 				count += 1;
 			}
 		}
 		Ok(count)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use futures::stream;
+	use object_store::memory::InMemory;
+
+	use super::*;
+
+	const HOUR: Duration = Duration::from_secs(3600);
+
+	fn repository() -> Repository {
+		Repository { inner: Arc::new(InMemory::new()) }
+	}
+
+	async fn contents(repo: &Repository, object: &str) -> Vec<u8> {
+		repo.read(object, HOUR).await.unwrap().into_inner().try_collect::<Vec<_>>().await.unwrap().concat()
+	}
+
+	#[actix_web::test]
+	async fn writes_and_reads_objects() {
+		let repo = repository();
+		let chunks = stream::iter([Ok::<_, std::io::Error>(Bytes::from("hello ")), Ok(Bytes::new()), Ok(Bytes::from("world"))]);
+
+		repo.write("blobs/sha256/ab/cd", chunks).await.unwrap();
+
+		assert_eq!(contents(&repo, "blobs/sha256/ab/cd").await, b"hello world");
+	}
+
+	#[actix_web::test]
+	async fn stores_nothing_when_the_source_fails() {
+		let repo = repository();
+		let chunks = stream::iter([Ok(Bytes::from("partial")), Err(std::io::Error::other("upstream went away"))]);
+
+		assert!(repo.write("blobs/sha256/ab/cd", chunks).await.is_err());
+
+		assert!(repo.read("blobs/sha256/ab/cd", HOUR).await.is_err());
+	}
+
+	#[actix_web::test]
+	async fn ages_out_only_the_given_prefix() {
+		let repo = repository();
+		for object in ["manifests/docker.io/a/latest", "manifests/docker.io-mirror/a/latest"] {
+			repo.write(object, stream::iter([Ok::<_, std::io::Error>(Bytes::from("x"))])).await.unwrap();
+		}
+
+		let count = repo.delete_old_objects(SystemTime::now() + HOUR, "manifests/docker.io").await.unwrap();
+
+		assert_eq!(count, 1);
+		assert_eq!(contents(&repo, "manifests/docker.io-mirror/a/latest").await, b"x");
+	}
+
+	#[actix_web::test]
+	async fn ignores_empty_segments() {
+		let repo = repository();
+
+		repo.write("manifests//a/latest", stream::iter([Ok::<_, std::io::Error>(Bytes::from("x"))])).await.unwrap();
+
+		assert_eq!(contents(&repo, "manifests/a/latest").await, b"x");
+	}
+
+	#[actix_web::test]
+	async fn rejects_parent_segments() {
+		assert!(repository().delete("manifests/../secret").await.is_err());
+	}
+
+	#[test]
+	fn defaults_the_endpoint_to_https() {
+		assert_eq!(endpoint_url("s3.example.com:7480"), "https://s3.example.com:7480");
+		assert_eq!(endpoint_url("http://s3.example.com/"), "http://s3.example.com");
 	}
 }
